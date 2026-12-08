@@ -13,9 +13,21 @@ import (
 	"math"
 	"os"
 	"os/exec"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
+
+// demoUnplugged імітує від'єднаний зарядний пристрій для демонстрації тесту батареї.
+var demoUnplugged atomic.Int64
+
+func demoUnplug(on bool) {
+	if on {
+		demoUnplugged.Store(time.Now().Add(3 * time.Second).UnixMilli())
+	} else {
+		demoUnplugged.Store(0)
+	}
+}
 
 const isDemo = true
 
@@ -54,6 +66,12 @@ func startSensorProcess(ctx context.Context, paths *Paths, onLine func([]byte)) 
 				x := time.Since(t0).Seconds()
 				line := fmt.Sprintf(`{"zones":[{"name":"\\_TZ.THM0","c":%.1f},{"name":"\\_TZ.CPUZ","c":%.1f}],"perf":%.0f,"limit":%.0f,"baseMHz":2300,"util":%.0f,"bat":{"online":true,"charging":true,"chargeRate":%d,"remaining":41000},"batPct":78}`,
 					48+10*math.Sin(x/20), 55+15*math.Sin(x/15), 120+20*math.Sin(x/7), 5+5*math.Sin(x/9), 30+20*math.Sin(x/5), 21000+int(2000*math.Sin(x)))
+				if u := demoUnplugged.Load(); u != 0 && time.Now().UnixMilli() > u {
+					k := float64(time.Now().UnixMilli()-u) / 1500
+					rem := 28470 - k*9
+					line = fmt.Sprintf(`{"zones":[{"name":"\\_TZ.THM0","c":%.1f}],"perf":%.0f,"limit":0,"baseMHz":2300,"util":%.0f,"bat":{"online":false,"charging":false,"discharging":true,"dischargeRate":%d,"remaining":%.0f},"batPct":%.0f}`,
+						44+3*math.Sin(x/20), 90+10*math.Sin(x/7), 20+10*math.Sin(x/5), 13500+int(1500*math.Sin(x)), rem, math.Floor(rem/36500*100))
+				}
 				onLine([]byte(line))
 			}
 		}

@@ -23,6 +23,7 @@ var sevRank = map[string]int{"ok": 0, "info": 1, "warn": 2, "crit": 3}
 type analyzer struct {
 	s     *Session
 	known []KnownModel
+	hist  []HistoryEntry
 	out   []Finding
 }
 
@@ -55,8 +56,8 @@ func (z *analyzer) test(name string) map[string]any {
 }
 
 // Analyze перетворює зібрані дані та ручні позначки на список висновків.
-func Analyze(s *Session, known []KnownModel) []Finding {
-	z := &analyzer{s: s, known: known}
+func Analyze(s *Session, known []KnownModel, hist ...HistoryEntry) []Finding {
+	z := &analyzer{s: s, known: known, hist: hist}
 	z.system()
 	z.stability()
 	z.cpuTest()
@@ -67,6 +68,7 @@ func Analyze(s *Session, known []KnownModel) []Finding {
 	z.temps()
 	z.peripherals()
 	z.browserTests()
+	z.extra()
 	z.manual()
 	sort.SliceStable(z.out, func(i, j int) bool { return sevRank[z.out[i].Sev] > sevRank[z.out[j].Sev] })
 	if z.out == nil {
@@ -172,12 +174,21 @@ func (z *analyzer) system() {
 
 func (z *analyzer) stability() {
 	if u := z.s.Unfinished; u != nil {
-		name := map[string]string{"cpu": "CPU", "gpu": "GPU"}[u.Test]
-		if name == "" {
-			name = u.Test
+		names := map[string]string{"cpu": "CPU", "gpu": "GPU", "ram": "оперативної пам'яті", "disk": "поверхні диска", "battery": "розряду батареї"}
+		var parts []string
+		for _, p := range strings.Split(u.Test, "+") {
+			if n := names[p]; n != "" {
+				parts = append(parts, n)
+			} else {
+				parts = append(parts, p)
+			}
 		}
-		z.add("stability", "crit", "test", "Попередній тест "+name+" не завершився: програма була перервана під час навантаження",
-			"Тест почався "+u.Started.Format("02.01 15:04")+". Якщо ви не закривали програму вручну — ноутбук міг раптово вимкнутися або перезавантажитися під навантаженням. Це серйозна ознака проблем з охолодженням або живленням.")
+		name := strings.Join(parts, " + ")
+		detail := "Тест почався " + u.Started.Format("02.01 15:04") + ". Якщо ви не закривали програму вручну — ноутбук міг раптово вимкнутися або перезавантажитися під навантаженням. Це серйозна ознака проблем з охолодженням або живленням."
+		if u.Test == "battery" {
+			detail = "Тест почався " + u.Started.Format("02.01 15:04") + ". Якщо ноутбук вимкнувся від батареї при помітному залишку заряду — батарея не тримає навантаження (зношені елементи) або несправний контролер живлення."
+		}
+		z.add("stability", "crit", "test", "Попередній тест ("+name+") не завершився: програма була перервана", detail)
 	}
 	e := z.data("events")
 	if e == nil {
@@ -1027,8 +1038,14 @@ func Summarize(s *Session, f []Finding) Summary {
 		var ok bool
 		if strings.HasPrefix(c.Key, "data.") {
 			_, ok = s.Data[strings.TrimPrefix(c.Key, "data.")]
+		} else if k := strings.TrimPrefix(c.Key, "test."); strings.HasSuffix(k, "*") {
+			for t := range s.Tests {
+				if strings.HasPrefix(t, strings.TrimSuffix(k, "*")) {
+					ok = true
+				}
+			}
 		} else {
-			_, ok = s.Tests[strings.TrimPrefix(c.Key, "test.")]
+			_, ok = s.Tests[k]
 		}
 		sum.Coverage = append(sum.Coverage, CoverageView{c.Title, c.Kind, ok})
 		if ok {

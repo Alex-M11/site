@@ -20,7 +20,7 @@ var webFS embed.FS
 
 var allowedTests = map[string]bool{
 	"keyboard": true, "touchpad": true, "screen": true, "camera": true,
-	"mic": true, "speakers": true, "bluetoothScan": true,
+	"mic": true, "speakers": true, "bluetoothScan": true, "refresh": true, "vram": true,
 }
 
 func (a *App) Routes() http.Handler {
@@ -32,23 +32,30 @@ func (a *App) Routes() http.Handler {
 	mux.HandleFunc("/reports/", a.handleReportFile)
 
 	api := map[string]http.HandlerFunc{
-		"/api/state":      a.handleState,
-		"/api/start":      a.handleStart,
-		"/api/collect":    a.handleCollect,
-		"/api/manual":     a.handleManual,
-		"/api/declared":   a.handleDeclared,
-		"/api/cpu/start":  a.handleCPUStart,
-		"/api/cpu/stop":   a.handleCPUStop,
-		"/api/cpu/status": a.handleCPUStatus,
-		"/api/gpu/begin":  a.handleGPUBegin,
-		"/api/gpu/end":    a.handleGPUEnd,
-		"/api/test":       a.handleTest,
-		"/api/sensors":    a.handleSensors,
-		"/api/ports":      a.handlePorts,
-		"/api/report":     a.handleReport,
-		"/api/elevate":    a.handleElevate,
-		"/api/quit":       a.handleQuit,
-		"/api/reset":      a.handleReset,
+		"/api/state":         a.handleState,
+		"/api/start":         a.handleStart,
+		"/api/collect":       a.handleCollect,
+		"/api/manual":        a.handleManual,
+		"/api/declared":      a.handleDeclared,
+		"/api/cpu/start":     a.handleCPUStart,
+		"/api/cpu/stop":      a.handleCPUStop,
+		"/api/cpu/status":    a.handleCPUStatus,
+		"/api/gpu/begin":     a.handleGPUBegin,
+		"/api/gpu/end":       a.handleGPUEnd,
+		"/api/test":          a.handleTest,
+		"/api/ram/start":     a.handleRAMStart,
+		"/api/ram/stop":      func(w http.ResponseWriter, r *http.Request) { a.ram.Stop(); writeJSON(w, map[string]any{"ok": true}) },
+		"/api/disk/start":    a.handleDiskStart,
+		"/api/disk/stop":     func(w http.ResponseWriter, r *http.Request) { a.disk.Stop(); writeJSON(w, map[string]any{"ok": true}) },
+		"/api/battery/start": a.handleBatteryStart,
+		"/api/battery/stop":  func(w http.ResponseWriter, r *http.Request) { a.bat.Stop(); writeJSON(w, map[string]any{"ok": true}) },
+		"/api/net/start":     a.handleNetStart,
+		"/api/sensors":       a.handleSensors,
+		"/api/ports":         a.handlePorts,
+		"/api/report":        a.handleReport,
+		"/api/elevate":       a.handleElevate,
+		"/api/quit":          a.handleQuit,
+		"/api/reset":         a.handleReset,
 	}
 	for p, h := range api {
 		mux.HandleFunc(p, a.guard(h))
@@ -136,9 +143,14 @@ func (a *App) handleReportFile(w http.ResponseWriter, r *http.Request) {
 
 func (a *App) handleState(w http.ResponseWriter, r *http.Request) {
 	known := loadKnownModels(a.paths)
+	running := map[string]any{
+		"cpu": a.cpu.Status(), "ram": a.ram.Status(), "disk": a.disk.Status(),
+		"battery": a.bat.Status(), "net": a.net.Status(), "heavy": a.heavyRunning(),
+	}
+	history := a.History()
 	a.mu.Lock()
 	s := a.sess
-	findings := Analyze(s, known)
+	findings := Analyze(s, known, history...)
 	sum := Summarize(s, findings)
 	var manufacturer, serial string
 	if raw, ok := s.Data["security"]; ok {
@@ -162,7 +174,9 @@ func (a *App) handleState(w http.ResponseWriter, r *http.Request) {
 		"findings":  findings,
 		"summary":   sum,
 		"busy":      a.busyList(),
-		"cpu":       a.cpu.Status(),
+		"cpu":       running["cpu"],
+		"running":   running,
+		"history":   history,
 		"catalog":   manualCatalog,
 		"warranty":  map[string]string{"name": wName, "url": wURL, "manufacturer": manufacturer},
 		"serial":    serial,
@@ -283,23 +297,29 @@ func (a *App) consentGiven() bool {
 
 func (a *App) handleCPUStart(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Seconds int `json:"seconds"`
+		Seconds  int  `json:"seconds"`
+		Combined bool `json:"combined"`
 	}
 	_ = readJSON(r, &req)
 	if !a.consentGiven() {
 		http.Error(w, "спершу підтвердьте правила перевірки", http.StatusBadRequest)
 		return
 	}
-	if req.Seconds < 10 || req.Seconds > 900 {
+	if req.Seconds < 10 || req.Seconds > 3600 {
 		req.Seconds = 120
+	}
+	if h := a.heavyRunning(); h != "" {
+		http.Error(w, "зараз виконується інший тест ("+testName(h)+")", http.StatusConflict)
+		return
 	}
 	release := a.sampler.Hold()
 	a.markRunning("cpu")
 	started := a.cpu.Start(a.ctx, req.Seconds, func(res map[string]any) {
 		release()
+		res["combined"] = req.Combined
 		st, _ := res["started"].(time.Time)
 		res["thermal"] = thermalStats(a.sampler.Window(st, time.Now()))
-		a.clearRunning()
+		a.clearRunning("cpu")
 		res["events"] = a.EventsSince(st)
 		a.setTest("cpu", res)
 	})
@@ -357,7 +377,7 @@ func (a *App) handleGPUEnd(w http.ResponseWriter, r *http.Request) {
 		gpuState.release = nil
 	}
 	a.mu.Unlock()
-	a.clearRunning()
+	a.clearRunning("gpu")
 	if !st.IsZero() {
 		res["thermal"] = thermalStats(a.sampler.Window(st, time.Now()))
 	}
@@ -437,10 +457,150 @@ func (a *App) handleQuit(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) handleReset(w http.ResponseWriter, r *http.Request) {
-	if a.cpu.Running() {
+	if a.heavyRunning() != "" {
 		http.Error(w, "дочекайтеся завершення тесту", http.StatusConflict)
 		return
 	}
 	a.Reset()
+	writeJSON(w, map[string]any{"ok": true})
+}
+
+// ------------------------------------------------------------------ пам'ять, диск, батарея, мережа
+
+func testName(t string) string {
+	if n, ok := map[string]string{"cpu": "процесор", "gpu": "відеокарта", "ram": "оперативна пам'ять",
+		"disk": "сканування диска", "battery": "розряд батареї"}[t]; ok {
+		return n
+	}
+	return t
+}
+
+func (a *App) handleRAMStart(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Passes  int `json:"passes"`
+		Minutes int `json:"minutes"`
+	}
+	_ = readJSON(r, &req)
+	if !a.consentGiven() {
+		http.Error(w, "спершу підтвердьте правила перевірки", http.StatusBadRequest)
+		return
+	}
+	if h := a.heavyRunning(); h != "" {
+		http.Error(w, "зараз виконується інший тест ("+testName(h)+")", http.StatusConflict)
+		return
+	}
+	if req.Passes < 0 || req.Passes > 20 {
+		req.Passes = 1
+	}
+	if req.Minutes < 1 || req.Minutes > 240 {
+		req.Minutes = 60
+	}
+	a.markRunning("ram")
+	err := a.ram.Start(a.ctx, req.Passes, time.Duration(req.Minutes)*time.Minute, func(res map[string]any) {
+		a.clearRunning("ram")
+		if st, ok := res["started"].(time.Time); ok {
+			res["events"] = a.EventsSince(st)
+		}
+		a.setTest("ram", res)
+	})
+	if err != nil {
+		a.clearRunning("ram")
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
+	}
+	writeJSON(w, map[string]any{"ok": true})
+}
+
+func (a *App) handleDiskStart(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Disk int    `json:"disk"`
+		Mode string `json:"mode"`
+	}
+	if readJSON(r, &req) != nil || req.Disk < 0 || req.Disk > 63 {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	if !a.consentGiven() {
+		http.Error(w, "спершу підтвердьте правила перевірки", http.StatusBadRequest)
+		return
+	}
+	if h := a.heavyRunning(); h != "" {
+		http.Error(w, "зараз виконується інший тест ("+testName(h)+")", http.StatusConflict)
+		return
+	}
+	a.markRunning("disk")
+	err := a.disk.Start(a.ctx, req.Disk, req.Mode, func(res map[string]any) {
+		a.clearRunning("disk")
+		if st, ok := res["started"].(time.Time); ok {
+			res["events"] = a.EventsSince(st)
+		}
+		a.setTest(fmt.Sprintf("disk%d", req.Disk), res)
+	})
+	if err != nil {
+		a.clearRunning("disk")
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
+	}
+	writeJSON(w, map[string]any{"ok": true})
+}
+
+func (a *App) handleBatteryStart(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Minutes int `json:"minutes"`
+	}
+	_ = readJSON(r, &req)
+	if !a.consentGiven() {
+		http.Error(w, "спершу підтвердьте правила перевірки", http.StatusBadRequest)
+		return
+	}
+	if h := a.heavyRunning(); h != "" {
+		http.Error(w, "зараз виконується інший тест ("+testName(h)+")", http.StatusConflict)
+		return
+	}
+	if req.Minutes < 3 || req.Minutes > 60 {
+		req.Minutes = 10
+	}
+	err := a.bat.Start(a, req.Minutes, func(res map[string]any) {
+		a.clearRunning("battery")
+		full, design := a.batteryCapacity()
+		batteryAnalysis(res, full, design)
+		a.setTest("battery", res)
+	})
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
+	}
+	writeJSON(w, map[string]any{"ok": true})
+}
+
+// batteryCapacity бере повну та паспортну ємність з даних модуля батареї.
+func (a *App) batteryCapacity() (full, design float64) {
+	a.mu.Lock()
+	raw := a.sess.Data["battery"]
+	a.mu.Unlock()
+	var d map[string]any
+	if json.Unmarshal(raw, &d) != nil {
+		return 0, 0
+	}
+	for _, b := range arr(d["wmi"]) {
+		m := obj(b)
+		if f := num(m["full"]); f > 0 {
+			return f, num(m["design"])
+		}
+	}
+	for _, b := range arr(path(d, "report", "batteries")) {
+		m := obj(b)
+		if f := num(m["full"]); f > 0 {
+			return f, num(m["design"])
+		}
+	}
+	return 0, 0
+}
+
+func (a *App) handleNetStart(w http.ResponseWriter, r *http.Request) {
+	if !a.net.Start(a.ctx, func(res map[string]any) { a.setTest("net", res) }) {
+		http.Error(w, "тест уже виконується", http.StatusConflict)
+		return
+	}
 	writeJSON(w, map[string]any{"ok": true})
 }

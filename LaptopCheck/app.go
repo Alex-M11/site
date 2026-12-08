@@ -88,6 +88,10 @@ type App struct {
 
 	sampler *Sampler
 	cpu     *CPUTest
+	ram     *RAMTest
+	disk    *DiskScan
+	bat     *BatteryTest
+	net     *NetTest
 	ctx     context.Context
 	cancel  context.CancelFunc
 }
@@ -108,6 +112,10 @@ func NewApp(paths *Paths, token string, port int) *App {
 	a.sess = a.loadSession()
 	a.sampler = NewSampler(a)
 	a.cpu = &CPUTest{}
+	a.ram = &RAMTest{}
+	a.disk = &DiskScan{}
+	a.bat = &BatteryTest{}
+	a.net = &NetTest{}
 	return a
 }
 
@@ -199,21 +207,48 @@ func (a *App) setTest(name string, v any) {
 
 func (a *App) markRunning(test string) {
 	a.mu.Lock()
-	a.sess.Running = &RunningMarker{Test: test, Started: time.Now()}
+	if r := a.sess.Running; r != nil && !hasPart(r.Test, test) {
+		r.Test += "+" + test // одночасні тести (наприклад, CPU+GPU)
+	} else if r == nil {
+		a.sess.Running = &RunningMarker{Test: test, Started: time.Now()}
+	}
 	a.saveLocked()
 	a.mu.Unlock()
 }
 
-func (a *App) clearRunning() {
+func (a *App) clearRunning(test string) {
 	a.mu.Lock()
-	a.sess.Running = nil
+	defer a.mu.Unlock()
+	r := a.sess.Running
+	if r == nil || !hasPart(r.Test, test) {
+		return
+	}
+	var rest []string
+	for _, p := range strings.Split(r.Test, "+") {
+		if p != test {
+			rest = append(rest, p)
+		}
+	}
+	if len(rest) == 0 {
+		a.sess.Running = nil
+	} else {
+		r.Test = strings.Join(rest, "+")
+	}
 	a.saveLocked()
-	a.mu.Unlock()
+}
+
+func hasPart(s, p string) bool {
+	for _, x := range strings.Split(s, "+") {
+		if x == p {
+			return true
+		}
+	}
+	return false
 }
 
 // Модулі автоматичного збору даних.
-var quickModules = []string{"system", "storage", "battery", "security", "events"}
-var fullModules = []string{"system", "storage", "battery", "security", "events", "peripherals"}
+var quickModules = []string{"system", "storage", "battery", "security", "events", "winhealth"}
+var fullModules = []string{"system", "storage", "battery", "security", "events", "winhealth", "peripherals", "network"}
 
 // Collect запускає збір даних для модулів у фоні.
 func (a *App) Collect(modules []string) {
@@ -245,7 +280,7 @@ func (a *App) collectModule(m string) (json.RawMessage, error) {
 	defer cancel()
 	params := map[string]string{"tmp": a.paths.Tmp, "drive": driveLetter(a.paths.ExeDir)}
 	switch m {
-	case "system", "battery", "security", "peripherals":
+	case "system", "battery", "security", "peripherals", "network", "winhealth":
 		return runScript(ctx, a.paths, m, params)
 	case "events":
 		params["days"] = "30"
@@ -307,8 +342,26 @@ func (a *App) Reset() {
 
 func (a *App) Quit() { a.quitOne.Do(func() { close(a.quit) }) }
 
+// heavyRunning повідомляє, який навантажувальний тест зараз виконується ("" — жоден).
+func (a *App) heavyRunning() string {
+	switch {
+	case a.cpu.Running():
+		return "cpu"
+	case a.ram.Running():
+		return "ram"
+	case a.disk.Running():
+		return "disk"
+	case a.bat.Running():
+		return "battery"
+	}
+	return ""
+}
+
 func (a *App) Shutdown() {
 	a.cpu.Stop()
+	a.ram.Stop()
+	a.disk.Stop()
+	a.bat.Stop()
 	a.sampler.Stop()
 	a.cancel()
 	a.mu.Lock()

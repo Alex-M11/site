@@ -20,6 +20,7 @@ var reportTemplate string
 var moduleTitles = []struct{ Key, Title string }{
 	{"system", "Характеристики"},
 	{"cpu", "Процесор"},
+	{"ram", "Оперативна пам'ять"},
 	{"gpu", "Відеокарта"},
 	{"stability", "Стабільність (журнал Windows)"},
 	{"storage", "SSD / HDD"},
@@ -28,6 +29,8 @@ var moduleTitles = []struct{ Key, Title string }{
 	{"screen", "Екран"},
 	{"periph", "Клавіатура та периферія"},
 	{"security", "Безпека й ідентифікація"},
+	{"windows", "Windows і програмне забезпечення"},
+	{"history", "Історія попередніх перевірок"},
 	{"case", "Корпус (ручний огляд)"},
 }
 
@@ -71,7 +74,7 @@ func (a *App) GenerateReport() (*ReportFile, error) {
 	var s Session
 	_ = json.Unmarshal(sessCopy, &s)
 
-	findings := Analyze(&s, known)
+	findings := Analyze(&s, known, a.History()...)
 	sum := Summarize(&s, findings)
 	rd := reportData{
 		Generated:   time.Now().Format("02.01.2006 15:04"),

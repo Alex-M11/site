@@ -252,3 +252,6 @@ func printPDF(ctx context.Context, paths *Paths, url, pdf string) error {
 	}
 	return fmt.Errorf("PDF не створено")
 }
+
+// demoUnplug потрібна лише в демо-режимі.
+func demoUnplug(bool) {}
