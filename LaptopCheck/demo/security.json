@@ -1,0 +1,8 @@
+{"isAdmin":false,"ids":{"manufacturer":"ASUSTeK COMPUTER INC.","model":"ASUS TUF Gaming F15 FX506HC_FX506HC","productName":"ASUS TUF Gaming F15 FX506HC_FX506HC","family":"ASUS TUF Gaming F15","sku":"","biosSerial":"M7NRKD012345678","productSerial":"M7NRKD012345678","enclosureSerial":"M7NRKD012345678","boardSerial":"M123N0BC4567","boardProduct":"FX506HC","uuid":"1A2B3C4D-5E6F-7081-92A3-B4C5D6E7F809","assetTag":"No Asset Tag","chassisTypes":[10]},
+"passwords":{"admin":3,"powerOn":3,"keyboard":3},"vendorPasswords":{},
+"tpm":{"wmiAccess":false,"devices":[{"name":"Trusted Platform Module 2.0","status":"OK"}]},
+"secureBoot":{"firmwareType":"UEFI","confirmError":"UnauthorizedAccessException","registry":1},
+"management":{"partOfDomain":false,"domain":"WORKGROUP","workgroup":"WORKGROUP","AzureAdJoined":"NO","EnterpriseJoined":"NO","DomainJoined":"NO","WorkplaceJoined":"NO","enrollments":[],"policyKeys":7},
+"services":[{"name":"AnyDesk","display":"AnyDesk Service","state":"Running","start":"Auto"}],
+"bitlocker":[{"drive":"C:","source":"shell","shellValue":2}],
+"license":{"status":1,"name":"Windows(R), Core edition","channel":"OEM:DM","description":"","oemKeyInFirmware":true}}

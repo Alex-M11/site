@@ -1,0 +1,10 @@
+[
+  {
+    "match": "FX506HC",
+    "cpu": ["i5-11400H", "i7-11800H"],
+    "gpu": ["RTX 3050"],
+    "maxRamGB": 32,
+    "displays": ["1920x1080"],
+    "note": "ASUS TUF Gaming F15 (2021): приклад запису. Перейменуйте файл на known_models.json і додайте свої моделі."
+  }
+]

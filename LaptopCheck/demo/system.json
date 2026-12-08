@@ -1,0 +1,11 @@
+{"isAdmin":false,"computer":{"manufacturer":"ASUSTeK COMPUTER INC.","model":"ASUS TUF Gaming F15 FX506HC_FX506HC","family":"ASUS TUF Gaming F15","sku":"","productName":"ASUS TUF Gaming F15 FX506HC_FX506HC","productVersion":"1.0","totalPhysicalMemory":16947826688,"pcSystemType":2,"hostname":"DESKTOP-DEMO"},
+"bios":{"vendor":"American Megatrends International, LLC.","version":"FX506HC.316","releaseDate":"2023-03-14T00:00:00","smbios":"3.3","firmwareType":"UEFI"},
+"board":{"manufacturer":"ASUSTeK COMPUTER INC.","product":"FX506HC","version":"1.0"},
+"os":{"caption":"Microsoft Windows 11 Home","version":"10.0.22631","build":"22631","arch":"64-bit","installDate":"2024-05-02T11:20:00","lastBoot":"2026-12-08T09:12:00"},
+"cpu":[{"name":"11th Gen Intel(R) Core(TM) i5-11400H @ 2.70GHz","manufacturer":"GenuineIntel","cores":6,"threads":12,"maxMHz":2688,"l2KB":7680,"l3KB":12288,"virtualization":true}],
+"gpu":[{"name":"Intel(R) UHD Graphics","vendor":"Intel Corporation","driverVersion":"31.0.101.4502","adapterRAM":1073741824,"vram":134217728,"status":"OK","errorCode":0,"hRes":1920,"vRes":1080,"refresh":144,"maxRefresh":144},
+       {"name":"NVIDIA GeForce RTX 3050 Laptop GPU","vendor":"NVIDIA","driverVersion":"31.0.15.5222","adapterRAM":4293918720,"vram":4294967296,"status":"OK","errorCode":0,"hRes":null,"vRes":null,"refresh":null}],
+"memory":[{"capacity":8589934592,"speed":3200,"configuredSpeed":3200,"manufacturer":"Samsung","part":"M471A1G44AB0-CWE","slot":"DIMM 0","formFactor":12,"smbiosType":26},
+          {"capacity":8589934592,"speed":3200,"configuredSpeed":3200,"manufacturer":"Kingston","part":"KF432S20IB/8","slot":"DIMM 1","formFactor":12,"smbiosType":26}],
+"memoryArray":{"slots":2,"maxCapacityKB":67108864},
+"monitors":[{"name":"","maker":"CMN","product":"1521","year":2021,"active":true,"output":2147483648,"widthCm":34,"heightCm":19}]}

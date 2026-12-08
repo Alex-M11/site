@@ -1,0 +1,3 @@
+{"win32":[{"name":"A32-K55","deviceId":"1","status":2,"charge":78,"chemistry":2,"runtimeMin":null}],
+"wmi":[{"instance":"ACPI\\PNP0C0A\\1_0","design":48000,"full":36500,"cycles":312,"manufacturer":"ASUSTeK","deviceName":"A32-K55","status":{"powerOnline":true,"charging":true,"discharging":false,"critical":false,"chargeRate":21500,"dischargeRate":0,"remaining":28470,"voltage":16200}}],
+"report":{"batteries":[{"id":"A32-K55","manufacturer":"ASUSTeK","chemistry":"LION","design":48000,"full":36500,"cycles":312,"manufactureDate":null}],"history":[]}}

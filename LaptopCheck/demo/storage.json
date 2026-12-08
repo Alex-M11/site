@@ -1,0 +1,4 @@
+{"isAdmin":false,"launchDisk":1,"disks":[
+ {"number":0,"name":"WD PC SN530 SDBPNPZ-512G-1002","model":"WD PC SN530 SDBPNPZ-512G-1002","serial":"2108XX0000","firmware":"21106000","mediaType":"SSD","busType":"NVMe","size":512110190592,"health":"Healthy","operational":["OK"],"isLaunchDisk":false,"reliability":null},
+ {"number":1,"name":"SanDisk Ultra USB 3.0","model":"Ultra USB 3.0","serial":"","firmware":"1.00","mediaType":"Unspecified","busType":"USB","size":30752000000,"health":"Healthy","operational":["OK"],"isLaunchDisk":true,"reliability":null}],
+"predictFailure":[]}

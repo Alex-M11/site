@@ -1,0 +1,1 @@
+{"0":{"ok":true,"type":"nvme","criticalWarning":0,"temperature":41,"availableSpare":100,"spareThreshold":10,"percentageUsed":7,"dataUnitsWritten":30000000,"bytesWritten":15360000000000,"bytesRead":21000000000000,"powerCycles":1840,"powerOnHours":4321,"unsafeShutdowns":96,"mediaErrors":0,"errorLogEntries":12}}

@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Звіт LaptopCheck — {{.Title}}</title>
+<style>
+  :root { --ink:#1b1f24; --muted:#5b6470; --line:#dde1e6; --ok:#1f7a4d; --info:#2f5f9e; --warn:#9a6200; --crit:#b3261e; }
+  * { box-sizing: border-box; }
+  body { font: 14px/1.5 "Segoe UI", Roboto, Arial, sans-serif; color: var(--ink); margin: 0; background: #f4f5f7; }
+  .page { max-width: 900px; margin: 24px auto; background: #fff; padding: 36px 44px; border: 1px solid var(--line); }
+  h1 { font-size: 24px; margin: 0 0 4px; }
+  h2 { font-size: 17px; margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 2px solid var(--ink); }
+  h3 { font-size: 15px; margin: 18px 0 6px; }
+  .sub { color: var(--muted); margin: 0; }
+  .verdict { margin-top: 20px; padding: 16px 18px; border-left: 6px solid var(--muted); background: #f7f8fa; }
+  .verdict.high { border-color: var(--crit); background: #fdf1f0; }
+  .verdict.medium { border-color: var(--warn); background: #fdf7ec; }
+  .verdict.low { border-color: var(--ok); background: #eff8f3; }
+  .verdict .label { font-size: 19px; font-weight: 700; }
+  .stats { display: flex; gap: 24px; margin-top: 8px; color: var(--muted); flex-wrap: wrap; }
+  .stats b { color: var(--ink); }
+  table { width: 100%; border-collapse: collapse; }
+  td, th { text-align: left; vertical-align: top; padding: 6px 8px; border-bottom: 1px solid var(--line); }
+  th { width: 34%; color: var(--muted); font-weight: 500; }
+  .f { display: grid; grid-template-columns: 150px 1fr; gap: 10px; padding: 7px 0; border-bottom: 1px solid var(--line); break-inside: avoid; }
+  .tag { display: inline-block; font-size: 12px; font-weight: 600; padding: 1px 8px; border-radius: 10px; color: #fff; text-align: center; height: fit-content; }
+  .tag.ok { background: var(--ok); } .tag.info { background: var(--info); } .tag.warn { background: var(--warn); } .tag.crit { background: var(--crit); }
+  .tag.na { background: #8a929c; } .tag.minor { background: var(--warn); } .tag.major { background: var(--crit); } .tag.skip { background: #8a929c; }
+  .f .t { font-weight: 600; }
+  .f .d { color: var(--muted); font-size: 13px; }
+  .src { font-size: 11px; color: var(--muted); border: 1px solid var(--line); border-radius: 8px; padding: 0 6px; margin-left: 6px; font-weight: 400; }
+  .cov { columns: 2; column-gap: 30px; padding: 0; list-style: none; margin: 0; }
+  .cov li { padding: 2px 0; break-inside: avoid; }
+  .cov .y::before { content: "✔ "; color: var(--ok); } .cov .n::before { content: "○ "; color: #8a929c; }
+  .note { font-size: 12.5px; color: var(--muted); }
+  .warnbox { border: 1px solid var(--line); padding: 12px 16px; background: #fafbfc; font-size: 13px; }
+  .demo { background: #fff3cd; border: 1px solid #e0c36a; padding: 8px 12px; margin-bottom: 16px; }
+  a { color: var(--info); }
+  footer { margin-top: 30px; font-size: 12px; color: var(--muted); border-top: 1px solid var(--line); padding-top: 10px; }
+  .print { float: right; padding: 6px 14px; border: 1px solid var(--line); background: #fff; cursor: pointer; border-radius: 6px; font: inherit; }
+  @media print {
+    body { background: #fff; }
+    .page { margin: 0; border: 0; padding: 0; max-width: none; }
+    .print { display: none; }
+    h2 { break-after: avoid; }
+  }
+</style>
+</head>
+<body>
+<div class="page">
+  <button class="print" onclick="window.print()">Друк / PDF</button>
+  {{if .Demo}}<div class="demo">ДЕМО-ЗВІТ: сформовано не в Windows на зразкових даних.</div>{{end}}
+  <h1>Звіт про технічний стан ноутбука</h1>
+  <p class="sub">{{.Title}} · перевірка {{.Generated}} · режим: {{.Mode}} · LaptopCheck Portable {{.Version}}</p>
+
+  <div class="verdict {{.Summary.Risk}}">
+    <div class="label">{{.Summary.RiskLabel}}</div>
+    <div>{{.Summary.Conclusion}}</div>
+    <div class="stats">
+      <span>Критичних: <b>{{len .Crit}}</b></span>
+      <span>Попереджень: <b>{{len .Warn}}</b></span>
+      <span>Виконано перевірок: <b>{{.Summary.CoveredPct}}%</b></span>
+      <span>Оцінка (довідково): <b>{{.Summary.Score}}/100</b></span>
+    </div>
+  </div>
+  <p class="note">Оцінка в балах лише допоміжна: кожне важливе попередження наведено окремо нижче, і саме вони визначають висновок.</p>
+
+  {{if .Crit}}
+  <h2>Критичні проблеми</h2>
+  {{range .Crit}}<div class="f"><span class="tag crit">Критично</span><div><div class="t">{{.Title}}<span class="src">{{srcLabel .Source}}</span></div>{{if .Detail}}<div class="d">{{.Detail}}</div>{{end}}</div></div>{{end}}
+  {{end}}
+  {{if .Warn}}
+  <h2>Попередження</h2>
+  {{range .Warn}}<div class="f"><span class="tag warn">Попередження</span><div><div class="t">{{.Title}}<span class="src">{{srcLabel .Source}}</span></div>{{if .Detail}}<div class="d">{{.Detail}}</div>{{end}}</div></div>{{end}}
+  {{end}}
+
+  <h2>Ідентифікація пристрою</h2>
+  {{if .Ident}}<table>{{range .Ident}}<tr><th>{{.K}}</th><td>{{.V}}</td></tr>{{end}}</table>{{else}}<p class="note">Дані не зібрано.</p>{{end}}
+  {{if .Warranty.V}}<p class="note">Офіційна перевірка гарантії / серійного номера {{.Warranty.K}}: <a href="{{.Warranty.V}}">{{.Warranty.V}}</a></p>{{end}}
+
+  <h2>Основні характеристики</h2>
+  {{if .Specs}}<table>{{range .Specs}}<tr><th>{{.K}}</th><td>{{.V}}</td></tr>{{end}}</table>{{else}}<p class="note">Дані не зібрано.</p>{{end}}
+  {{if .Declared}}
+  <h3>Заявлено продавцем</h3>
+  <table>{{range .Declared}}<tr><th>{{.K}}</th><td>{{.V}}</td></tr>{{end}}</table>
+  {{end}}
+
+  <h2>Результати за розділами</h2>
+  {{range .Modules}}
+    <h3>{{.Title}}</h3>
+    {{range .Findings}}<div class="f"><span class="tag {{.Sev}}">{{sevLabel .Sev}}</span><div><div class="t">{{.Title}}<span class="src">{{srcLabel .Source}}</span></div>{{if .Detail}}<div class="d">{{.Detail}}</div>{{end}}</div></div>{{end}}
+  {{else}}<p class="note">Результатів ще немає.</p>{{end}}
+
+  <h2>Ручні перевірки (оцінка покупця)</h2>
+  {{range .Manual}}<div class="f"><span class="tag {{.Cls}}">{{.Status}}</span><div><div class="t">{{.Title}}</div>{{if .Note}}<div class="d">{{.Note}}</div>{{end}}</div></div>{{end}}
+
+  <h2>Покриття перевірки</h2>
+  <ul class="cov">
+    {{range .Summary.Coverage}}<li class="{{if .Done}}y{{else}}n{{end}}">{{.Title}}</li>{{end}}
+  </ul>
+  <p class="note">○ — перевірку не виконано. Відсутність попереджень у невиконаних перевірках не означає, що проблем немає.</p>
+
+  <h2>Важливі обмеження</h2>
+  <div class="warnbox">
+    <p>• Жодна програма не може гарантувати повну справність ноутбука за одну коротку перевірку.</p>
+    <p>• Деякі датчики, SMART-поля та ідентифікатори можуть бути недоступні залежно від моделі, BIOS, драйверів{{if not .Admin}} і прав доступу (перевірку проведено без прав адміністратора){{end}}.</p>
+    <p>• Стан екрана, корпусу, петель, портів і частини периферії оцінює людина; такі результати позначено як «ручна оцінка».</p>
+    <p>• Збіг серійних номерів, відсутність блокувань або чинна гарантія <b>не є доказом законного походження</b> пристрою. Попросіть документ або чек із серійним номером і звірте його. За наявності підозр зверніться до відповідних офіційних органів.</p>
+  </div>
+
+  <footer>Сформовано LaptopCheck Portable {{.Version}}. Програма не вносила змін у налаштування Windows, BIOS/UEFI, драйвери чи файли власника. Сесія перевірки розпочата {{.SessionFrom}}.</footer>
+</div>
+</body>
+</html>
