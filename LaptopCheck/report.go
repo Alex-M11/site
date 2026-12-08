@@ -18,6 +18,7 @@ import (
 var reportTemplate string
 
 var moduleTitles = []struct{ Key, Title string }{
+	{"auto", "Автоматична перевірка"},
 	{"system", "Характеристики"},
 	{"cpu", "Процесор"},
 	{"ram", "Оперативна пам'ять"},

@@ -20,7 +20,7 @@ var webFS embed.FS
 
 var allowedTests = map[string]bool{
 	"keyboard": true, "touchpad": true, "screen": true, "camera": true,
-	"mic": true, "speakers": true, "bluetoothScan": true, "refresh": true, "vram": true,
+	"mic": true, "speakers": true, "bluetoothScan": true, "refresh": true, "vram": true, "auto": true,
 }
 
 func (a *App) Routes() http.Handler {

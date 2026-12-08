@@ -22,7 +22,7 @@ import (
 	"time"
 )
 
-const appVersion = "1.1.0"
+const appVersion = "1.2.0"
 
 // Paths описує, де програма зберігає свої файли.
 type Paths struct {

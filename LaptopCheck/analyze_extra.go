@@ -12,6 +12,7 @@ import (
 // стан Windows і ПЗ, мережа, екран (частота оновлення, відеопам'ять), ознаки заміни компонентів.
 
 func (z *analyzer) extra() {
+	z.autoRun()
 	z.ramTest()
 	z.diskScans()
 	z.batteryTest()
@@ -486,6 +487,41 @@ func (z *analyzer) history() {
 	}
 	if prev.Crit+prev.Warn > 0 {
 		z.add("history", "info", "auto", fmt.Sprintf("Попередня перевірка від %s: критичних %d, попереджень %d", prev.Date.Format("02.01.2006"), prev.Crit, prev.Warn), "")
+	}
+}
+
+// ---------------------------------------------------------------- автоматична перевірка
+
+func (z *analyzer) autoRun() {
+	t := z.test("auto")
+	if t == nil {
+		return
+	}
+	steps := arr(t["steps"])
+	done := 0
+	var missed []string
+	for _, s := range steps {
+		sm := obj(s)
+		switch str(sm["status"]) {
+		case "done":
+			done++
+		default:
+			n := str(sm["title"])
+			if note := str(sm["note"]); note != "" {
+				n += " — " + note
+			}
+			missed = append(missed, n+" ("+map[string]string{"skipped": "пропущено", "failed": "помилка", "stopped": "зупинено", "pending": "не виконувалось"}[str(sm["status"])]+")")
+		}
+	}
+	prof := strings.ToLower(str(t["profileTitle"]))
+	switch {
+	case boolv(t["stopped"]):
+		z.add("auto", "info", "test", fmt.Sprintf("Автоматичну перевірку (%s) зупинено: виконано %d з %d кроків", prof, done, len(steps)), strings.Join(missed, "; "))
+	case len(missed) > 0:
+		z.add("auto", "info", "test", fmt.Sprintf("Автоматична перевірка (%s): виконано %d з %d кроків за %s", prof, done, len(steps), dur(num(t["seconds"]))), "Не виконано: "+strings.Join(missed, "; ")+".")
+	default:
+		z.add("auto", "ok", "test", fmt.Sprintf("Автоматична перевірка (%s) виконана повністю: %d кроків за %s", prof, len(steps), dur(num(t["seconds"]))),
+			"Результати кожного тесту наведено у відповідних розділах. Ручні перевірки (екран, клавіатура, порти, корпус) див. у розділі «Ручні перевірки».")
 	}
 }
 

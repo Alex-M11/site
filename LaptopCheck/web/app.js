@@ -25,6 +25,7 @@ let offline = false;
 
 const NAV = [
   { id: 'start', title: 'Старт', modules: [] },
+  { id: 'auto', title: 'Автоперевірка', modules: ['auto'] },
   { id: 'system', title: 'Огляд системи', modules: ['system'] },
   { id: 'cpugpu', title: 'Процесор, пам\'ять, відео', modules: ['cpu', 'ram', 'gpu', 'stability'] },
   { id: 'storage', title: 'SSD / HDD', modules: ['storage'] },
@@ -215,6 +216,7 @@ function renderChrome() {
   let cpuTxt = heavy() ? `<span class="badge warn"><span class="spin"></span> Виконується тест ${esc(testNames(heavy()))}</span>` : '';
   if (R.battery && R.battery.running && R.battery.phase === 'waiting') cpuTxt = '<button class="badge warn" data-nav="battery" style="cursor:pointer">Тест батареї: від\'єднайте зарядний пристрій</button>';
   if (R.net && R.net.running) cpuTxt += '<span class="badge info"><span class="spin"></span> Тест інтернету</span>';
+  if (AUTO.running) cpuTxt = `<button class="badge ${AUTO.need ? 'warn' : 'info'}" data-nav="auto" style="cursor:pointer"><span class="spin"></span> Автоперевірка: крок ${AUTO.cur + 1}/${AUTO.steps.length}${AUTO.need === 'unplug' ? ' — від\'єднайте зарядку!' : ''}</button>`;
   const risk = sum.risk === 'none' ? '' : `<button class="badge ${{ high: 'crit', medium: 'warn', low: 'ok' }[sum.risk]}" data-nav="report" style="cursor:pointer">${esc(sum.riskLabel)} · ${sum.crit} крит. · ${sum.warn} попер.</button>`;
   const title = NAV.find((n) => n.id === view).title;
   set('top', `<h2 style="margin:0">${esc(title)}</h2><span class="grow"></span>${busyTxt}${cpuTxt}${risk}
@@ -253,7 +255,7 @@ function go(id) {
 let pollTimer = null;
 function loop() {
   clearTimeout(pollTimer);
-  refresh().finally(() => { pollTimer = setTimeout(loop, S && (S.busy.length || heavy() || (S.running && S.running.net.running)) ? 1000 : 2500); });
+  refresh().finally(() => { pollTimer = setTimeout(loop, S && (S.busy.length || heavy() || AUTO.running || (S.running && S.running.net.running)) ? 1000 : 2500); });
 }
 
 // ------------------------------------------------------------------ дії
@@ -327,13 +329,19 @@ VIEWS.start = {
       </div>
       <div id="st-consent"></div>
     </div>
+    <div class="card" id="st-auto-card"><h2>Перевірка однією кнопкою</h2>
+      <p>Рекомендовано: програма сама по черзі виконає збір даних і всі автоматичні тести (пам'ять, диски, процесор, відеокарта, відеопам'ять, екран), а наприкінці сформує повний звіт. Вам залишиться лише ручна частина: огляд екрана, клавіатура, порти, корпус.</p>
+      <div id="st-auto"></div></div>
+    <h3 class="muted" style="margin:18px 0 6px">Або покроково вручну</h3>
     <div id="st-modes"></div>
     <div id="st-plan"></div>
     <div class="card tight row"><span class="muted grow" id="st-path"></span><button class="btn danger" id="btnReset">Почати нову перевірку</button></div>`,
   mount() {
     $('#btnReset').onclick = async () => {
+      if (AUTO.running) { toast('Спершу зупиніть автоматичну перевірку.'); return; }
       if (!(await confirmModal('Почати нову перевірку?', '<p>Поточні результати буде збережено в архівний файл, а перевірка почнеться з нуля. Сформовані звіти залишаться.</p>', 'Почати заново'))) return;
       await api('/api/reset', {}).catch((e) => toast(e.message));
+      AUTO.steps = []; AUTO.report = null;
       mounted = null; refresh();
     };
   },
@@ -342,8 +350,9 @@ VIEWS.start = {
     let notes = '';
     if (s.unfinished) notes += `<div class="notice crit"><b>Попередній навантажувальний тест не завершився.</b> Якщо ви не закривали програму вручну, ноутбук міг раптово вимкнутися або перезавантажитися під час тесту ${esc(testNames(s.unfinished.test))}. Це враховано у звіті.</div>`;
     if (S.paths.fallback) notes += `<div class="notice warn">Флешка недоступна для запису. Звіти тимчасово зберігаються в ${esc(S.paths.data)} — скопіюйте їх перед завершенням.</div>`;
-    notes += adminNotice('SMART-дані накопичувачів, стан TPM і BitLocker');
+    notes += adminNotice('SMART-дані накопичувачів, сканування дисків, стан TPM і BitLocker');
     set('st-notices', notes);
+    set('st-auto', AUTO.running || AUTO.steps.length ? `<button class="btn primary big" data-nav="auto">${AUTO.running ? 'Автоматична перевірка триває — переглянути прогрес' : 'Переглянути результат автоматичної перевірки'}</button>` : autoOptionsHTML('st'));
     set('st-consent', s.consent
       ? '<div class="notice ok" style="margin:14px 0 0">Правила підтверджено. Можна переходити до перевірок.</div>'
       : `<label class="check"><input type="checkbox" id="c1"> <span>Власник ноутбука дозволив провести перевірку на цьому пристрої.</span></label>
@@ -387,6 +396,319 @@ async function startMode(mode) {
   await refresh();
   go('system');
 }
+
+// ------------------------------------------------------------------ Автоматична перевірка однією кнопкою
+// Усі тести, що не потребують участі людини, виконуються по черзі; наприкінці формується звіт.
+const AUTO = { running: false, stop: false, steps: [], cur: -1, started: 0, finished: 0, profile: 'standard', opts: {}, report: null, need: '', wake: null };
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const T = (s) => (S && S.demo ? Math.max(10, Math.round(s / 10)) : s); // у демо-режимі тести вкорочено
+const stampOf = (n) => { const t = test(n); return t ? JSON.stringify(t.started || t.time || '') : ''; };
+
+async function waitFor(pred, timeoutS) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < timeoutS * 1000) {
+    if (AUTO.stop) return false;
+    if (S && pred()) return true;
+    await sleep(1000);
+  }
+  return false;
+}
+const waitRecord = (name, prev, timeoutS) => waitFor(() => stampOf(name) && stampOf(name) !== prev, timeoutS);
+
+function beep(times = 2) {
+  try {
+    const ac = new AudioContext();
+    for (let i = 0; i < times; i++) {
+      const o = ac.createOscillator(), g = ac.createGain();
+      o.frequency.value = 880; g.gain.value = 0.15; o.connect(g).connect(ac.destination);
+      o.start(ac.currentTime + i * 0.5); o.stop(ac.currentTime + i * 0.5 + 0.3);
+    }
+    setTimeout(() => ac.close(), times * 600 + 200);
+  } catch (e) { /* звук недоступний */ }
+}
+
+// Користувач зупинив браузерний тест (Esc): питаємо, чи продовжувати решту кроків.
+async function askContinue(what) {
+  if (AUTO.stop) return false;
+  const go = await confirmModal('Тест зупинено', `<p>${esc(what)} зупинено вручну.</p><p>Продовжити автоматичну перевірку з наступного кроку?</p>`, 'Продовжити', 'Завершити перевірку');
+  if (!go) AUTO.stop = true;
+  return go;
+}
+
+const AUTO_PROFILES = {
+  standard: { title: 'Стандартна', ram: 1, cpu: 300, gpu: 180, combined: 0, vram: 1024 },
+  thorough: { title: 'Ретельна', ram: 2, cpu: 0, gpu: 0, combined: 1800, vram: 2048 },
+};
+
+function buildAutoPlan(profile, opts) {
+  const P = AUTO_PROFILES[profile];
+  const steps = [];
+  const add = (id, title, est, run) => steps.push({ id, title, est, run, status: 'pending', note: '' });
+  add('collect', 'Збір даних: система, SMART, батарея, безпека, журнал збоїв, Windows, периферія, мережа', 120, async () => {
+    await api('/api/start', { mode: 'full', consent: true });
+    await sleep(1500);
+    if (!(await waitFor(() => !S.busy.length, 360))) return AUTO.stop ? 'stopped' : ['failed', 'збір даних триває надто довго'];
+    const errs = Object.keys(S.session.errors || {});
+    return errs.length ? ['done', 'з помилками в модулях: ' + errs.join(', ')] : 'done';
+  });
+  add('ram', `Тест оперативної пам'яті (${P.ram} ${P.ram > 1 ? 'проходи' : 'прохід'})`, 240 * P.ram, async () => {
+    const prev = stampOf('ram');
+    await api('/api/ram/start', { passes: P.ram, minutes: 30 * P.ram });
+    if (!(await waitRecord('ram', prev, 30 * P.ram * 60 + 240))) return AUTO.stop ? 'stopped' : ['failed', 'тест не завершився вчасно'];
+    const t = test('ram');
+    return t.error ? ['failed', t.error] : ['done', `${gb(t.testedBytes)}, помилок: ${t.errors}`];
+  });
+  add('disk', 'Швидке сканування поверхні дисків (лише читання)', 150, async () => {
+    const disks = arr((data('storage') || {}).disks).filter((d) => !d.isLaunchDisk && (d.busType || '').toUpperCase() !== 'USB');
+    if (!disks.length) return ['skipped', 'внутрішні диски не знайдено'];
+    if (!S.admin) return ['skipped', 'потрібні права адміністратора'];
+    const notes = [];
+    for (const d of disks) {
+      const prev = stampOf('disk' + d.number);
+      try { await api('/api/disk/start', { disk: d.number, mode: 'quick' }); } catch (e) { notes.push(`диск ${d.number}: ${e.message}`); continue; }
+      if (!(await waitRecord('disk' + d.number, prev, 40 * 60))) return AUTO.stop ? 'stopped' : ['failed', `диск ${d.number}: сканування не завершилось`];
+      const t = test('disk' + d.number);
+      notes.push(`диск ${d.number}: помилок ${t.errors}, повільних блоків ${t.slow + t.verySlow}`);
+    }
+    return ['done', notes.join('; ')];
+  });
+  if (P.combined) {
+    add('combined', `Комбінований тест CPU + GPU (${dur(T(P.combined))})`, T(P.combined) + 30, async () => {
+      const prev = stampOf('cpu');
+      await api('/api/cpu/start', { seconds: T(P.combined), combined: true });
+      const g = await runGpuTest(T(P.combined), { combined: true });
+      if (g && !g.completed && !g.contextLost && !g.unsupported) { await askContinue('Комбінований тест'); return 'stopped'; }
+      await waitRecord('cpu', prev, 300);
+      const t = test('cpu') || {};
+      return ['done', `помилок CPU: ${t.errors ?? '—'}, середня частота кадрів ${g && g.avgFps ? g.avgFps : '—'}`];
+    });
+  } else {
+    add('cpu', `Тест стабільності процесора (${dur(T(P.cpu))})`, T(P.cpu) + 15, async () => {
+      const prev = stampOf('cpu');
+      await api('/api/cpu/start', { seconds: T(P.cpu) });
+      if (!(await waitRecord('cpu', prev, T(P.cpu) + 300))) { if (AUTO.stop) await api('/api/cpu/stop', {}).catch(() => {}); return AUTO.stop ? 'stopped' : ['failed', 'тест не завершився вчасно']; }
+      const t = test('cpu');
+      return ['done', `помилок: ${t.errors}${has(t.dropPct) ? `, зниження швидкості ${Math.max(0, t.dropPct)}%` : ''}`];
+    });
+    add('gpu', `Тест відеокарти (${dur(T(P.gpu))})`, T(P.gpu) + 5, async () => {
+      const g = await runGpuTest(T(P.gpu));
+      if (!g) return ['failed', 'тест не запустився'];
+      if (g.unsupported) return ['skipped', g.error || 'WebGL2 недоступний'];
+      if (!g.completed && !g.contextLost) { await askContinue('Тест відеокарти'); return 'stopped'; }
+      return ['done', `${g.avgFps || '—'} кадр/с, розбіжностей: ${g.mismatches}${g.contextLost ? ', скидання драйвера!' : ''}`];
+    });
+  }
+  add('vram', `Тест відеопам'яті (до ${P.vram / 1024} ГБ)`, P.vram / 12, async () => {
+    const r = await runVramTest(P.vram);
+    if (!r) return ['failed', 'тест не запустився'];
+    if (r.unsupported) return ['skipped', r.error || 'недоступний'];
+    if (!r.completed && !r.contextLost) { await askContinue('Тест відеопам\'яті'); return 'stopped'; }
+    return ['done', `${r.mb} МБ, розбіжностей: ${r.mismatches}`];
+  });
+  add('refresh', 'Вимірювання частоти оновлення екрана', 10, async () => {
+    const r = await runRefreshTest();
+    return r ? ['done', `${r.measuredHz} Гц${r.declaredHz ? ` (заявлено ${r.declaredHz} Гц)` : ''}`] : ['skipped', 'вимірювання перервано'];
+  });
+  if (opts.battery) {
+    add('battery', 'Тест розряду батареї (10 хв, потрібно від\'єднати зарядку)', 660, async () => {
+      const prev = stampOf('battery');
+      await api('/api/battery/start', { minutes: 10 });
+      AUTO.need = 'unplug'; beep(3); refresh();
+      let skipped = false;
+      const ok = await waitFor(() => {
+        const b = S.running.battery;
+        if (b.running && b.phase === 'running') AUTO.need = '';
+        if (b.running && b.phase === 'waiting' && b.waiting > 180 && !skipped) { skipped = true; api('/api/battery/stop', {}).catch(() => {}); }
+        return stampOf('battery') && stampOf('battery') !== prev;
+      }, 25 * 60);
+      AUTO.need = '';
+      if (!ok) { if (AUTO.stop) await api('/api/battery/stop', {}).catch(() => {}); return AUTO.stop ? 'stopped' : ['failed', 'тест не завершився вчасно']; }
+      const t = test('battery');
+      if (t.notUnplugged) return ['skipped', 'зарядний пристрій не від\'єднали протягом 3 хв'];
+      AUTO.need = 'replug'; beep(2);
+      setTimeout(() => { if (AUTO.need === 'replug') AUTO.need = ''; }, 60000);
+      return ['done', `${t.avgW} Вт${has(t.estRuntimeMin) ? `, автономність ≈ ${dur(t.estRuntimeMin * 60)}` : ''}`];
+    });
+  }
+  if (opts.net) {
+    add('net', 'Тест швидкості інтернету', 30, async () => {
+      const prev = stampOf('net');
+      await api('/api/net/start', {});
+      if (!(await waitRecord('net', prev, 150))) return AUTO.stop ? 'stopped' : ['failed', 'немає відповіді'];
+      const t = test('net');
+      return t.ok ? ['done', `↓ ${t.downMbps} / ↑ ${t.upMbps} Мбіт/с`] : ['failed', t.error || 'помилка'];
+    });
+  }
+  add('report', 'Формування повного звіту (HTML + PDF)', 45, async () => {
+    await saveAutoSummary();
+    const r = await api('/api/report', {});
+    if (r.error) return ['failed', r.error];
+    AUTO.report = r;
+    return ['done', r.pdf ? 'HTML і PDF збережено' : 'HTML збережено; PDF: ' + (r.pdfNote || 'не створено')];
+  });
+  return steps;
+}
+
+async function saveAutoSummary() {
+  const result = {
+    profile: AUTO.profile, profileTitle: AUTO_PROFILES[AUTO.profile].title, stopped: AUTO.stop,
+    seconds: Math.round((Date.now() - AUTO.started) / 1000),
+    steps: AUTO.steps.filter((s) => s.id !== 'report').map((s) => ({ id: s.id, title: s.title, status: s.status, note: s.note })),
+  };
+  await api('/api/test', { name: 'auto', result }).catch(() => {});
+}
+
+async function startAuto(profile, opts) {
+  if (AUTO.running) { go('auto'); return; }
+  if (!S.session.consent && (!$('#c1') || !$('#c1').checked || !$('#c2').checked)) { toast('Спершу підтвердьте обидва пункти правил перевірки на сторінці «Старт».'); go('start'); return; }
+  if (heavy()) { toast('Дочекайтеся завершення тесту, що зараз виконується.'); return; }
+  const P = AUTO_PROFILES[profile];
+  const steps = buildAutoPlan(profile, opts);
+  const total = steps.reduce((a, s) => a + s.est, 0);
+  const ok = await confirmModal(`Запустити автоматичну перевірку (${P.title.toLowerCase()})?`, `<p>Програма по черзі виконає <b>${steps.length} кроків</b> і сформує звіт. Орієнтовна тривалість: <b>≈${Math.max(1, Math.round(total / 60))} хв</b>.</p>
+    <ul class="rules small"><li>Підключіть зарядний пристрій${opts.battery ? ' (під час тесту батареї програма попросить його від\'єднати)' : ''} і не накривайте вентиляційні отвори.</li>
+    <li>Закрийте інші програми: тест пам'яті займе більшу частину вільної пам'яті.</li>
+    <li>Ноутбук нагріватиметься, вентилятори шумітимуть — це нормально. Прислухайтеся, чи немає скреготу.</li>
+    <li>Під час тестів відеокарти й екрана вікно заповнить анімація. <b>Esc</b> зупиняє поточний тест.</li>
+    ${S.admin ? '' : '<li><b>Без прав адміністратора</b> сканування дисків і перевірку цілісності Windows буде пропущено.</li>'}</ul>`, 'Запустити');
+  if (!ok) return;
+  Object.assign(AUTO, { running: true, stop: false, steps, cur: -1, started: Date.now(), finished: 0, profile, opts, report: null, need: '' });
+  try { AUTO.wake = navigator.wakeLock ? await navigator.wakeLock.request('screen') : null; } catch (e) { AUTO.wake = null; } // екран не згасне під час тестів
+  go('auto');
+  loop();
+  for (let i = 0; i < steps.length; i++) {
+    const st = steps[i];
+    if (AUTO.stop) { st.status = 'stopped'; continue; }
+    AUTO.cur = i; st.status = 'running'; st.t0 = Date.now(); refresh();
+    try {
+      const r = await st.run();
+      const [status, note] = Array.isArray(r) ? r : [r, ''];
+      st.status = AUTO.stop && status !== 'done' ? 'stopped' : status; st.note = note || '';
+    } catch (e) { st.status = 'failed'; st.note = e.message; }
+    st.secs = Math.round((Date.now() - st.t0) / 1000);
+    refresh();
+  }
+  if (AUTO.stop) await saveAutoSummary();
+  AUTO.running = false; AUTO.finished = Date.now(); AUTO.cur = -1; AUTO.need = '';
+  if (AUTO.wake) { AUTO.wake.release().catch(() => {}); AUTO.wake = null; }
+  beep(1);
+  toast(AUTO.stop ? 'Автоматичну перевірку зупинено.' : 'Автоматичну перевірку завершено. Звіт сформовано.', 6000);
+  if (view !== 'auto') go('auto'); else refresh();
+}
+
+async function stopAuto() {
+  if (!(await confirmModal('Зупинити автоматичну перевірку?', '<p>Поточний тест буде зупинено, решту кроків пропущено. Уже отримані результати збережуться.</p>', 'Зупинити', 'Продовжити'))) return;
+  AUTO.stop = true;
+  for (const p of ['/api/cpu/stop', '/api/ram/stop', '/api/disk/stop', '/api/battery/stop']) api(p, {}).catch(() => {});
+  document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+}
+
+function autoOptionsHTML(id) {
+  const est = (p) => Math.max(1, Math.round(buildAutoPlan(p, {}).reduce((a, s) => a + s.est, 0) / 60)) + ' хв';
+  return `<div class="modes" style="margin-top:12px">
+      <label class="mode" style="cursor:pointer"><h3><input type="radio" name="${id}-prof" value="standard" checked> Стандартна · ≈${est('standard')}</h3>
+        <p class="small muted">Тест пам'яті (1 прохід), швидке сканування дисків, CPU 5 хв, GPU 3 хв, відеопам'ять 1 ГБ, частота екрана.</p></label>
+      <label class="mode" style="cursor:pointer"><h3><input type="radio" name="${id}-prof" value="thorough"> Ретельна · ≈${est('thorough')}</h3>
+        <p class="small muted">Тест пам'яті (2 проходи), сканування дисків, комбінований CPU + GPU 30 хв, відеопам'ять 2 ГБ, частота екрана.</p></label></div>
+    <label class="check"><input type="checkbox" id="${id}-bat"> <span>Додати тест розряду батареї (10 хв). Програма подасть звуковий сигнал і попросить від'єднати зарядний пристрій.</span></label>
+    <label class="check"><input type="checkbox" id="${id}-net"> <span>Додати тест швидкості інтернету (speed.cloudflare.com; лише випадкові дані, нічого про ноутбук).</span></label>
+    <div class="row" style="margin-top:10px"><button class="btn primary big" data-auto="${id}">▶ Запустити автоматичну перевірку</button></div>`;
+}
+
+document.addEventListener('click', (e) => {
+  const b = e.target.closest('[data-auto]');
+  if (!b) return;
+  const id = b.dataset.auto;
+  const prof = (document.querySelector(`input[name="${id}-prof"]:checked`) || {}).value || 'standard';
+  startAuto(prof, { battery: $('#' + id + '-bat').checked, net: $('#' + id + '-net').checked });
+});
+
+const AUTO_ICON = { pending: '○', running: '⟳', done: '✓', skipped: '–', failed: '✕', stopped: '■' };
+const AUTO_CLS = { pending: '', running: 'info', done: 'ok', skipped: 'warn', failed: 'crit', stopped: 'warn' };
+const AUTO_STATUS = { pending: 'очікує', running: 'виконується', done: 'виконано', skipped: 'пропущено', failed: 'помилка', stopped: 'зупинено' };
+
+function autoLive(st) {
+  const R = S.running || {};
+  const bar = (pct, text) => `<div class="progress" style="margin-top:8px"><div style="width:${Math.min(100, pct || 0).toFixed(1)}%"></div></div><div class="small muted" style="margin-top:4px">${text}</div>`;
+  switch (st.id) {
+    case 'collect': return S.busy.length ? bar(0, 'Збираються: ' + S.busy.join(', ')) : '';
+    case 'ram': return R.ram && R.ram.running ? bar(R.ram.progressPct, `${R.ram.testedBytes ? gb(R.ram.testedBytes) : 'виділення пам\'яті…'} · прохід ${R.ram.pass || 0} · ${esc(R.ram.pattern)} · помилок: ${R.ram.errors}`) : '';
+    case 'disk': return R.disk && R.disk.running ? bar(R.disk.progressPct, `Диск ${R.disk.disk}: ${R.disk.progressPct}% · помилок читання: ${R.disk.errors} · повільних блоків: ${R.disk.slow + R.disk.verySlow}`) : '';
+    case 'cpu': case 'combined': return R.cpu && R.cpu.running ? bar(100 * R.cpu.elapsed / R.cpu.planned, `${dur(R.cpu.elapsed)} / ${dur(R.cpu.planned)} · помилок CPU: ${R.cpu.errors}`) : '';
+    case 'battery': return R.battery && R.battery.running && R.battery.phase === 'running' ? bar(100 * R.battery.elapsed / R.battery.planned, `${dur(R.battery.elapsed)} / ${dur(R.battery.planned)} · заряд ${n0(R.battery.startPct)}% → ${n0(R.battery.pct)}%${has(R.battery.nowW) ? ` · ${R.battery.nowW} Вт` : ''}`) : '';
+    case 'net': return R.net && R.net.running ? `<div class="small muted">Етап: ${esc(R.net.stage)}</div>` : '';
+  }
+  return '';
+}
+
+const MANUAL_LEFT = [
+  ['periph', 'screen', 'Екран: огляд кольорів (биті пікселі, плями, засвіти)', ['screen.pixels', 'screen.spots', 'screen.backlight']],
+  ['periph', 'keyboard', 'Клавіатура: натиснути всі клавіші', ['periph.keyboard']],
+  ['periph', 'touchpad', 'Тачпад: рух, кліки, прокрутка', ['periph.touchpad']],
+  ['periph', 'camera', 'Вебкамера', ['periph.camera']], ['periph', 'mic', 'Мікрофон', ['periph.mic']],
+  ['periph', 'speakers', 'Динаміки та роз\'єм для навушників', ['periph.speakers', 'periph.audiojack']],
+  ['periph', 'usb', 'USB-порти (вставити флешку в кожен)', ['periph.usb']], ['periph', 'video', 'HDMI / USB-C (зовнішній монітор)', ['periph.video']],
+  ['periph', 'power', 'Роз\'єм живлення (похитати штекер)', ['periph.power']], ['periph', 'wifi', 'Wi-Fi / Bluetooth', ['periph.wifi', 'periph.bluetooth']],
+  ['security', '', 'Серійний номер на наклейці й у документах', ['security.label', 'security.docs']],
+  ['case', '', 'Огляд корпусу, петель, вентиляторів', ['case.body', 'case.hinges', 'case.repair', 'case.liquid', 'case.screws', 'case.fans', 'case.charger']],
+];
+
+VIEWS.auto = {
+  shell: () => `<div id="au-need"></div><div id="au-main"></div><div id="au-left"></div>`,
+  mount() {
+    this.onClick = (e) => {
+      const m = e.target.closest('[data-manual]');
+      if (m) { if (m.dataset.tab) ptab = m.dataset.tab; go(m.dataset.manual); }
+      if (e.target.closest('#auStop')) stopAuto();
+    };
+    $('#view').addEventListener('click', this.onClick);
+  },
+  unmount() { $('#view').removeEventListener('click', this.onClick); },
+  update() {
+    set('au-need', AUTO.need === 'unplug' ? '<div class="notice warn" style="font-size:17px"><b>Від\'єднайте зарядний пристрій зараз.</b> Тест розряду батареї почнеться автоматично. Якщо не від\'єднати протягом 3 хвилин, крок буде пропущено.</div>'
+      : AUTO.need === 'replug' ? '<div class="notice ok" style="font-size:17px"><b>Тест батареї завершено — підключіть зарядний пристрій назад.</b></div>' : '');
+    if (!AUTO.steps.length) {
+      set('au-main', `<div class="card"><h2>Автоматична перевірка однією кнопкою</h2>
+        <p>Програма по черзі виконає всі тести, які не потребують участі людини, і наприкінці сформує повний звіт HTML + PDF.</p>
+        ${S.admin ? '' : adminNotice('сканування поверхні дисків і перевірка цілісності Windows')}
+        ${S.session.consent ? autoOptionsHTML('au') : '<div class="notice warn">Спершу підтвердьте правила перевірки на сторінці «Старт».</div><button class="btn primary" data-nav="start">Перейти до правил</button>'}</div>`);
+      set('au-left', '');
+      return;
+    }
+    const steps = AUTO.steps;
+    const total = steps.reduce((a, s) => a + s.est, 0);
+    const doneEst = steps.reduce((a, s, i) => a + (['done', 'skipped', 'failed', 'stopped'].includes(s.status) ? s.est : s.status === 'running' ? Math.min(s.est, (Date.now() - s.t0) / 1000) : 0), 0);
+    const pct = AUTO.running ? Math.min(99, 100 * doneEst / total) : 100;
+    const elapsed = ((AUTO.finished || Date.now()) - AUTO.started) / 1000;
+    const head = AUTO.running
+      ? `<div class="row"><h2 class="grow" style="margin:0">Автоматична перевірка: крок ${AUTO.cur + 1} з ${steps.length}</h2><button class="btn danger" id="auStop">Зупинити</button></div>
+         <div class="progress" style="margin-top:12px;height:12px"><div style="width:${pct.toFixed(1)}%"></div></div>
+         <div class="row small muted" style="margin-top:6px"><span>Минуло: ${dur(elapsed)}</span><span>Залишилось орієнтовно: ${dur(Math.max(0, total - doneEst))}</span><span class="grow"></span><span>Можна переглядати інші розділи — перевірка триває у фоні.</span></div>`
+      : `<h2 style="margin:0">${AUTO.stop ? 'Автоматичну перевірку зупинено' : 'Автоматичну перевірку завершено'}</h2><p class="muted small">Тривалість: ${dur(elapsed)}</p>`;
+    const list = `<div class="tile-list" style="margin-top:14px">${steps.map((s, i) => `<div class="tile ${s.status === 'running' ? 'new' : ''}" style="flex-wrap:wrap">
+        <span class="badge ${AUTO_CLS[s.status]}" style="min-width:24px;justify-content:center">${s.status === 'running' ? '<span class="spin"></span>' : AUTO_ICON[s.status]}</span>
+        <span class="grow"><b>${i + 1}.</b> ${esc(s.title)}${s.note ? `<br><span class="small muted">${esc(s.note)}</span>` : ''}</span>
+        <span class="small muted">${s.status === 'pending' ? '≈' + dur(s.est) : s.secs ? dur(s.secs) : AUTO_STATUS[s.status]}</span>
+        ${s.status === 'running' ? `<div style="flex-basis:100%">${autoLive(s)}</div>` : ''}</div>`).join('')}</div>`;
+    let fin = '';
+    if (!AUTO.running) {
+      const sum = S.summary;
+      const link = (f) => `/reports/${encodeURIComponent(f)}?t=${TOKEN}`;
+      const r = AUTO.report;
+      fin = `<div class="verdict ${sum.risk}" style="margin-top:16px"><div class="label">${esc(sum.riskLabel)}</div><div>${esc(sum.conclusion)}</div>
+          <div class="row small" style="margin-top:8px"><span>Критичних: <b>${sum.crit}</b></span><span>Попереджень: <b>${sum.warn}</b></span><span>Виконано перевірок: <b>${sum.coveredPct}%</b></span></div></div>
+        ${r ? `<div class="row" style="margin-top:12px"><a class="btn primary" href="${link(r.html)}" target="_blank">Відкрити звіт HTML</a>${r.pdf ? `<a class="btn" href="${link(r.pdf)}" target="_blank">Відкрити PDF</a>` : ''}<span class="small muted">Збережено в ${esc(S.paths.reports)}</span></div>` : ''}
+        <div class="row" style="margin-top:12px"><button class="btn" id="auAgain">Нова автоматична перевірка</button><button class="btn" data-nav="report">Усі висновки та повторне формування звіту</button></div>`;
+    }
+    set('au-main', `<div class="card">${head}${list}${fin}</div>`);
+    const again = $('#auAgain');
+    if (again) again.onclick = () => { AUTO.steps = []; refresh(); };
+    const left = MANUAL_LEFT.filter(([, , , keys]) => keys.some((k) => !S.session.manual[k]));
+    set('au-left', left.length ? `<div class="card"><h2>Що потрібно перевірити вручну</h2>
+      <p class="small">Ці перевірки неможливо виконати автоматично: потрібні ваші очі, руки або зовнішні пристрої. ${AUTO.running ? 'Їх можна робити вже зараз, поки триває автоматична перевірка (крім тестів екрана під час тестів відеокарти).' : 'Після них сформуйте звіт ще раз у розділі «Звіт» — він доповниться вашими оцінками.'}</p>
+      <div class="tile-list">${left.map(([v, tab, title]) => `<div class="tile"><span class="grow">${esc(title)}</span><button class="btn" data-manual="${v}" data-tab="${tab}">Перейти</button></div>`).join('')}</div></div>` : '');
+  },
+};
 
 // ------------------------------------------------------------------ Огляд системи
 VIEWS.system = {
@@ -606,7 +928,9 @@ void main(){
 }`;
 
 async function runGpuTest(seconds, opts = {}) {
-  try { await api('/api/gpu/begin', {}); } catch (e) { toast(e.message); return; }
+  try { await api('/api/gpu/begin', {}); } catch (e) { toast(e.message); return null; }
+  let resolveDone;
+  const donePromise = new Promise((r) => { resolveDone = r; });
   const ov = $('#overlay');
   ov.innerHTML = `<canvas></canvas><div class="hud"><b>${opts.combined ? 'Комбінований тест CPU + GPU' : 'Тест GPU'}</b><span id="g-r" class="grow"></span><span id="g-s"></span><button id="g-stop">Зупинити (Esc)</button></div>`;
   ov.classList.add('on');
@@ -636,12 +960,13 @@ async function runGpuTest(seconds, opts = {}) {
     res.fpsSeries = res.fpsSeries.slice(-300);
     if (opts.combined && !res.completed) await api('/api/cpu/stop', {}).catch(() => {});
     await api('/api/gpu/end', res).catch(() => {});
-    toast(res.contextLost ? 'Тест GPU перервано: відеодрайвер скинувся!' : 'Тест GPU завершено.');
+    toast(res.contextLost ? 'Тест GPU перервано: відеодрайвер скинувся!' : res.completed ? 'Тест GPU завершено.' : 'Тест GPU зупинено.');
     refresh();
+    resolveDone(res);
   };
 
   const gl = canvas.getContext('webgl2', { powerPreference: 'high-performance', antialias: false });
-  if (!gl) { res.unsupported = true; res.error = 'WebGL2 недоступний'; await finish(); return; }
+  if (!gl) { res.unsupported = true; res.error = 'WebGL2 недоступний'; await finish(); return donePromise; }
   const dbg = gl.getExtension('WEBGL_debug_renderer_info');
   res.renderer = dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER);
   $('#g-r').textContent = res.renderer;
@@ -652,7 +977,7 @@ async function runGpuTest(seconds, opts = {}) {
     gl.attachShader(prog, sh(gl.VERTEX_SHADER, GPU_VS)); gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, GPU_FS));
     gl.linkProgram(prog);
     if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog));
-  } catch (e) { res.unsupported = true; res.error = String(e.message || e); await finish(); return; }
+  } catch (e) { res.unsupported = true; res.error = String(e.message || e); await finish(); return donePromise; }
   gl.useProgram(prog);
   const buf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, buf);
   gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
@@ -704,6 +1029,7 @@ async function runGpuTest(seconds, opts = {}) {
     requestAnimationFrame(frame);
   };
   requestAnimationFrame(frame);
+  return donePromise;
 }
 
 // ------------------------------------------------------------------ Тест відеопам'яті (WebGL2)
@@ -755,7 +1081,7 @@ async function runVramTest(targetMB) {
     refresh();
   };
   const gl = canvas.getContext('webgl2', { powerPreference: 'high-performance', antialias: false, preserveDrawingBuffer: false });
-  if (!gl) { res.unsupported = true; res.error = 'WebGL2 недоступний'; await finish(); return; }
+  if (!gl) { res.unsupported = true; res.error = 'WebGL2 недоступний'; await finish(); return res; }
   const dbg = gl.getExtension('WEBGL_debug_renderer_info');
   res.renderer = dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER);
   $('#v-r').textContent = res.renderer;
@@ -771,7 +1097,7 @@ async function runVramTest(targetMB) {
     return p;
   };
   let fill, chk;
-  try { fill = mk(VRAM_FILL); chk = mk(VRAM_CHECK); } catch (e) { res.unsupported = true; res.error = String(e.message || e); await finish(); return; }
+  try { fill = mk(VRAM_FILL); chk = mk(VRAM_CHECK); } catch (e) { res.unsupported = true; res.error = String(e.message || e); await finish(); return res; }
   const vb = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, vb);
   gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
   for (const p of [fill, chk]) { const l = gl.getAttribLocation(p, 'p'); gl.enableVertexAttribArray(l); gl.vertexAttribPointer(l, 2, gl.FLOAT, false, 0, 0); }
@@ -805,7 +1131,7 @@ async function runVramTest(targetMB) {
     if (i % 8 === 7) { gl.finish(); status(`Виділення пам'яті: ${textures.length * 16} МБ`, 100 * i / want / 4); await tick(); }
   }
   res.mb = textures.length * 16;
-  if (!textures.length) { res.unsupported = true; res.error = 'Не вдалося виділити відеопам\'ять'; await finish(); return; }
+  if (!textures.length) { res.unsupported = true; res.error = 'Не вдалося виділити відеопам\'ять'; await finish(); return res; }
   const PASSES = 3;
   for (let pass = 0; pass < PASSES && !stop && !res.contextLost; pass++) {
     if (pass > 0) for (let i = 0; i < textures.length && !stop; i++) { fillTex(i, pass); if (i % 16 === 15) { gl.finish(); await tick(); } }
@@ -823,6 +1149,7 @@ async function runVramTest(targetMB) {
   }
   res.completed = res.passes === PASSES;
   await finish();
+  return res;
 }
 
 // ------------------------------------------------------------------ SSD / HDD
@@ -1048,6 +1375,7 @@ function declaredHz() {
 }
 
 function runRefreshTest() {
+  return new Promise((resolveDone) => {
   const ov = $('#overlay');
   ov.innerHTML = '<div style="position:absolute;inset:0;background:#000"></div><div class="mover" id="mv"></div><div class="screen-hint" id="hzHint" style="opacity:1">Вимірювання частоти оновлення… Не рухайте мишу. Стежте за квадратом: чи є за ним шлейф. Esc — вихід.</div>';
   ov.classList.add('on');
@@ -1068,15 +1396,16 @@ function runRefreshTest() {
     ov.classList.remove('on'); ov.innerHTML = '';
     const iv = [];
     for (let i = 1; i < ts.length; i++) if (ts[i] - t0 > 1000) iv.push(ts[i] - ts[i - 1]); // першу секунду пропускаємо (вхід у повноекранний режим)
-    if (iv.length < 30) { toast('Замало даних для вимірювання.'); return; }
+    if (iv.length < 30) { toast('Замало даних для вимірювання.'); resolveDone(null); return; }
     const sorted = iv.slice().sort((a, b) => a - b);
     const med = sorted[Math.floor(sorted.length / 2)];
     const hz = Math.round(1000 / med);
     const dropped = Math.round(100 * iv.filter((x) => x > med * 1.5).length / iv.length);
     const result = { measuredHz: hz, declaredHz: declaredHz(), droppedPct: dropped, frames: iv.length, browserWidth: Math.round(screen.width * devicePixelRatio), browserHeight: Math.round(screen.height * devicePixelRatio) };
-    api('/api/test', { name: 'refresh', result }).then(() => { toast(`Частота оновлення: ${hz} Гц`); refresh(); }).catch((e) => toast(e.message));
+    api('/api/test', { name: 'refresh', result }).then(() => { toast(`Частота оновлення: ${hz} Гц`); refresh(); }).catch((e) => toast(e.message)).finally(() => resolveDone(stop ? null : result));
   };
   setTimeout(() => requestAnimationFrame(frame), 300);
+  });
 }
 
 function runScreenTest() {
